@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,9 +18,13 @@ func setupMockMemos(handler http.HandlerFunc) (*httptest.Server, *httpclient.Cli
 
 func TestMemoClient_Create_Success(t *testing.T) {
 	srv, c := setupMockMemos(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/memos" && r.Method == "POST" {
+		if r.URL.Path == "/api/memos" && r.Method == "POST" {
+			var data map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&data); err != nil || data["content"] != "test\n\n#work" || data["tags"] != nil {
+				t.Errorf("expected a Markdown hashtag, got %v (err %v)", data, err)
+			}
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"name":"memos/123","uid":"abc","content":"test","visibility":"PRIVATE","tags":["work"]}`))
+			w.Write([]byte(`{"name":"memos/123","content":"test\n\n#work","visibility":"PRIVATE","tags":["work"]}`))
 			return
 		}
 		w.WriteHeader(404)
@@ -38,7 +43,7 @@ func TestMemoClient_Create_Success(t *testing.T) {
 
 func TestMemoClient_Get_Success(t *testing.T) {
 	srv, c := setupMockMemos(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/memos/123" && r.Method == "GET" {
+		if r.URL.Path == "/api/memos/123" && r.Method == "GET" {
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(`{"name":"memos/123","content":"hello"}`))
 			return
@@ -59,7 +64,7 @@ func TestMemoClient_Get_Success(t *testing.T) {
 
 func TestMemoClient_Get_WithPrefix(t *testing.T) {
 	srv, c := setupMockMemos(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/memos/456" && r.Method == "GET" {
+		if r.URL.Path == "/api/memos/456" && r.Method == "GET" {
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(`{"name":"memos/456","content":"world"}`))
 			return
@@ -80,7 +85,7 @@ func TestMemoClient_Get_WithPrefix(t *testing.T) {
 
 func TestMemoClient_List_Success(t *testing.T) {
 	srv, c := setupMockMemos(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/memos" && r.Method == "GET" {
+		if r.URL.Path == "/api/memos" && r.Method == "GET" {
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(`{"memos":[{"name":"memos/1","content":"a"},{"name":"memos/2","content":"b"}]}`))
 			return
@@ -90,7 +95,7 @@ func TestMemoClient_List_Success(t *testing.T) {
 	defer srv.Close()
 
 	mc := &MemoClient{C: c}
-	memos, err := mc.List(context.Background(), 0, "", "", "")
+	memos, _, err := mc.List(context.Background(), 0, "", "", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -100,27 +105,26 @@ func TestMemoClient_List_Success(t *testing.T) {
 }
 
 func TestMemoClient_List_WithFilter(t *testing.T) {
-	var receivedURL string
 	srv, c := setupMockMemos(func(w http.ResponseWriter, r *http.Request) {
-		receivedURL = r.URL.String()
+		q := r.URL.Query()
+		if q.Get("filter") != `parent == null && ("work" in tags)` || q.Get("orderBy") != "create_time desc" ||
+			q.Get("pageSize") != "10" || q.Get("pageToken") != "prev+1" {
+			t.Errorf("unexpected list query %v", q)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"memos":[]}`))
+		w.Write([]byte(`{"memos":[],"nextPageToken":"next"}`))
 	})
 	defer srv.Close()
-
 	mc := &MemoClient{C: c}
-	_, err := mc.List(context.Background(), 10, "", "tag=='work'", "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !contains(receivedURL, "filter=tag%3D%3D%27work%27") {
-		t.Errorf("URL should contain filter, got: %s", receivedURL)
+	_, next, err := mc.List(context.Background(), 10, "prev+1", `"work" in tags`, "create_time desc")
+	if err != nil || next != "next" {
+		t.Fatalf("next = %q, err = %v", next, err)
 	}
 }
 
 func TestMemoClient_Update_Success(t *testing.T) {
 	srv, c := setupMockMemos(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/memos/123" && r.Method == "PATCH" {
+		if r.URL.Path == "/api/memos/123" && r.Method == "PATCH" && r.URL.Query().Get("updateMask") == "content" {
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(`{"name":"memos/123","content":"updated"}`))
 			return
@@ -141,7 +145,7 @@ func TestMemoClient_Update_Success(t *testing.T) {
 
 func TestMemoClient_Delete_Success(t *testing.T) {
 	srv, c := setupMockMemos(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/memos/123" && r.Method == "DELETE" {
+		if r.URL.Path == "/api/memos/123" && r.Method == "DELETE" {
 			w.WriteHeader(200)
 			return
 		}
@@ -164,7 +168,7 @@ func TestMemoClient_Search_Success(t *testing.T) {
 	defer srv.Close()
 
 	mc := &MemoClient{C: c}
-	memos, err := mc.Search(context.Background(), "hello", 10)
+	memos, _, err := mc.Search(context.Background(), "hello", 10, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -173,11 +177,9 @@ func TestMemoClient_Search_Success(t *testing.T) {
 	}
 }
 
-func contains(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
+func TestMemoClient_UpdateTagsWithoutContent(t *testing.T) {
+	mc := &MemoClient{}
+	if _, err := mc.Update(context.Background(), "123", "", "", []string{"work"}); err == nil {
+		t.Error("tag-only updates must not replace the original memo")
 	}
-	return false
 }

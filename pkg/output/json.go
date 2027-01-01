@@ -9,15 +9,22 @@ import (
 // Stable field order: count first, items second.
 // Empty lists return {"count":0,"items":[]} not null.
 func (o *Output) PrintListJSON(items []any) error {
+	return o.PrintPageJSON(items, "")
+}
+
+// PrintPageJSON exposes the server cursor without changing a final page's JSON.
+func (o *Output) PrintPageJSON(items []any, next string) error {
 	if items == nil {
 		items = []any{} // never null
 	}
 	wrapper := struct {
-		Count int   `json:"count"`
-		Items []any `json:"items"`
+		Count         int    `json:"count"`
+		Items         []any  `json:"items"`
+		NextPageToken string `json:"nextPageToken,omitempty"`
 	}{
-		Count: len(items),
-		Items: items,
+		NextPageToken: next,
+		Count:         len(items),
+		Items:         items,
 	}
 	b, err := json.Marshal(wrapper)
 	if err != nil {

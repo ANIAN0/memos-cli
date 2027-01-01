@@ -19,7 +19,7 @@ var commentCmd = &cobra.Command{
 var commentListCmd = &cobra.Command{
 	Use:   "list <memo-id>",
 	Short: "List comments on a memo",
-	Long:  `List all comments for a specific memo.`,
+	Long:  `List a page of direct comments for a specific memo.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		memoID := args[0]
@@ -32,27 +32,12 @@ var commentListCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
 		cc := &client.CommentClient{C: c}
-		comments, err := cc.List(cmd.Context(), memoID)
-		if err != nil {
-			return err
-		}
-
-		mode := output.ModeText
-		if jsonMode {
-			mode = output.ModeJSON
-		}
-		out := output.New(mode)
-
-		items := make([]any, len(comments))
-		for i, cm := range comments {
-			items[i] = cm
-		}
-		return out.PrintList(items)
+		return printPage(cc.List(cmd.Context(), memoID, commentPageSize, commentPageToken))
 	},
 }
 
@@ -72,7 +57,7 @@ var commentCreateCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
@@ -91,9 +76,15 @@ var commentCreateCmd = &cobra.Command{
 	},
 }
 
-var commentContent string
+var (
+	commentContent   string
+	commentPageSize  int
+	commentPageToken string
+)
 
 func init() {
+	commentListCmd.Flags().IntVar(&commentPageSize, "page-size", 0, "page size")
+	commentListCmd.Flags().StringVar(&commentPageToken, "page-token", "", "page token")
 	commentCreateCmd.Flags().StringVar(&commentContent, "content", "", "comment content (required)")
 	_ = commentCreateCmd.MarkFlagRequired("content")
 

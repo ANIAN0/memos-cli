@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -30,7 +29,7 @@ var memoCreateCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
@@ -63,7 +62,7 @@ var memoGetCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
@@ -95,34 +94,19 @@ var memoListCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
 		mc := &client.MemoClient{C: c}
-		memos, err := mc.List(cmd.Context(), memoPageSize, memoPageToken, memoFilter, memoSort)
-		if err != nil {
-			return err
-		}
-
-		mode := output.ModeText
-		if jsonMode {
-			mode = output.ModeJSON
-		}
-		out := output.New(mode)
-
-		items := make([]any, len(memos))
-		for i, m := range memos {
-			items[i] = m
-		}
-		return out.PrintList(items)
+		return printPage(mc.List(cmd.Context(), memoPageSize, memoPageToken, memoFilter, memoSort))
 	},
 }
 
 var memoUpdateCmd = &cobra.Command{
 	Use:   "update <id>",
 	Short: "Update a memo",
-	Long:  `Update an existing memo's content, visibility, or tags.`,
+	Long:  `Update a memo's content or visibility. Tags are part of the content.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
@@ -133,7 +117,7 @@ var memoUpdateCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
@@ -166,7 +150,7 @@ var memoDeleteCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
@@ -189,27 +173,12 @@ var memoSearchCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
 		mc := &client.MemoClient{C: c}
-		memos, err := mc.Search(cmd.Context(), args[0], memoPageSize)
-		if err != nil {
-			return err
-		}
-
-		mode := output.ModeText
-		if jsonMode {
-			mode = output.ModeJSON
-		}
-		out := output.New(mode)
-
-		items := make([]any, len(memos))
-		for i, m := range memos {
-			items[i] = m
-		}
-		return out.PrintList(items)
+		return printPage(mc.Search(cmd.Context(), args[0], memoSearchSize, memoPageToken))
 	},
 }
 
@@ -218,6 +187,7 @@ var (
 	memoVisibility string
 	memoTags       []string
 	memoPageSize   int
+	memoSearchSize int
 	memoPageToken  string
 	memoFilter     string
 	memoSort       string
@@ -226,18 +196,19 @@ var (
 func init() {
 	memoCreateCmd.Flags().StringVar(&memoContent, "content", "", "memo content (required)")
 	memoCreateCmd.Flags().StringVar(&memoVisibility, "visibility", "", "visibility: PRIVATE, PROTECTED, PUBLIC")
-	memoCreateCmd.Flags().StringSliceVar(&memoTags, "tags", nil, "tags (comma-separated)")
+	memoCreateCmd.Flags().StringSliceVar(&memoTags, "tags", nil, "append hashtags to --content (comma-separated)")
 
 	memoListCmd.Flags().IntVar(&memoPageSize, "page-size", 0, "page size")
 	memoListCmd.Flags().StringVar(&memoPageToken, "page-token", "", "page token")
 	memoListCmd.Flags().StringVar(&memoFilter, "filter", "", "filter expression")
-	memoListCmd.Flags().StringVar(&memoSort, "sort", "", "sort field")
+	memoListCmd.Flags().StringVar(&memoSort, "sort", "", "orderBy expression, e.g. create_time desc")
 
 	memoUpdateCmd.Flags().StringVar(&memoContent, "content", "", "new content")
 	memoUpdateCmd.Flags().StringVar(&memoVisibility, "visibility", "", "new visibility")
-	memoUpdateCmd.Flags().StringSliceVar(&memoTags, "tags", nil, "new tags")
+	memoUpdateCmd.Flags().StringSliceVar(&memoTags, "tags", nil, "append hashtags to --content (comma-separated)")
 
-	memoSearchCmd.Flags().IntVar(&memoPageSize, "page-size", 10, "max results")
+	memoSearchCmd.Flags().IntVar(&memoSearchSize, "page-size", 10, "max results")
+	memoSearchCmd.Flags().StringVar(&memoPageToken, "page-token", "", "page token")
 
 	memoCmd.AddCommand(memoCreateCmd)
 	memoCmd.AddCommand(memoGetCmd)
@@ -249,10 +220,16 @@ func init() {
 	rootCmd.AddCommand(memoCmd)
 }
 
-// tagsToString converts []string to comma-separated string for display.
-func tagsToString(tags []string) string {
-	if len(tags) == 0 {
-		return ""
+func printPage[T any](rows []T, next string, err error) error {
+	if err != nil {
+		return err
 	}
-	return strings.Join(tags, ", ")
+	items := make([]any, len(rows))
+	for i := range rows {
+		items[i] = rows[i]
+	}
+	if jsonMode {
+		return output.New(output.ModeJSON).PrintPageJSON(items, next)
+	}
+	return output.New(output.ModeText).PrintList(items)
 }

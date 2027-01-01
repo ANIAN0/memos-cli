@@ -32,7 +32,7 @@ var attachmentUploadCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
@@ -54,7 +54,7 @@ var attachmentUploadCmd = &cobra.Command{
 var attachmentListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List attachments",
-	Long:  `List all attachments on Memos.`,
+	Long:  `List a page of attachments on Memos.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
 		if err != nil {
@@ -64,27 +64,12 @@ var attachmentListCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
 		ac := &client.AttachmentClient{C: c}
-		atts, err := ac.List(cmd.Context(), attachmentPageSize)
-		if err != nil {
-			return err
-		}
-
-		mode := output.ModeText
-		if jsonMode {
-			mode = output.ModeJSON
-		}
-		out := output.New(mode)
-
-		items := make([]any, len(atts))
-		for i, a := range atts {
-			items[i] = a
-		}
-		return out.PrintList(items)
+		return printPage(ac.List(cmd.Context(), attachmentPageSize, attachmentPageToken))
 	},
 }
 
@@ -104,7 +89,7 @@ var attachmentGetCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
@@ -129,7 +114,7 @@ var attachmentDeleteCmd = &cobra.Command{
 		c := httpclient.New(cfg.InstanceURL,
 			httpclient.WithTimeout(getTimeout()),
 			httpclient.WithVerbose(verbose),
-			httpclient.WithToken("Bearer " + cfg.AccessToken),
+			httpclient.WithToken("Bearer "+cfg.AccessToken),
 			httpclient.WithAuthHeader("Authorization"),
 		)
 
@@ -139,12 +124,14 @@ var attachmentDeleteCmd = &cobra.Command{
 }
 
 var (
-	attachmentPageSize int
-	attachmentOutput   string
+	attachmentPageSize  int
+	attachmentPageToken string
+	attachmentOutput    string
 )
 
 func init() {
 	attachmentListCmd.Flags().IntVar(&attachmentPageSize, "page-size", 0, "page size")
+	attachmentListCmd.Flags().StringVar(&attachmentPageToken, "page-token", "", "page token")
 	attachmentGetCmd.Flags().StringVar(&attachmentOutput, "output", "", "output file path (default: original filename)")
 
 	attachmentCmd.AddCommand(attachmentUploadCmd)

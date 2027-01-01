@@ -17,7 +17,7 @@ type AuthClient struct {
 
 // User represents a Memos user.
 type User struct {
-	Name        string `json:"name"`        // "users/123"
+	Name        string `json:"name"` // "users/123"
 	UID         string `json:"uid"`
 	Username    string `json:"username"`
 	DisplayName string `json:"displayName"`
@@ -28,38 +28,25 @@ type User struct {
 	UpdatedAt   string `json:"updatedAt"`
 }
 
-// GetCurrentUserName returns the current username from the token.
-// Since Memos doesn't have a direct /users/me endpoint that works with PAT,
-// we extract the creator info from the list memos response.
+// GetCurrentUserName identifies the authenticated account even when it has no memos.
 func (a *AuthClient) GetCurrentUserName(ctx context.Context) (string, error) {
-	// Try to list memos to get creator info
-	resp, err := a.C.Get(ctx, "/api/v1/memos?pageSize=1")
+	resp, err := a.C.Get(ctx, "/api/auth/me")
 	if err != nil {
 		return "", fmt.Errorf("get current user: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("get current user failed: HTTP %d", resp.StatusCode)
 	}
 
-	var listResp struct {
-		Memos []struct {
-			Creator string `json:"creator"`
-		} `json:"memos"`
+	var result struct {
+		User User `json:"user"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
-		return "", fmt.Errorf("decode response: %w", err)
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return "", fmt.Errorf("decode current user: %w", err)
 	}
-
-	if len(listResp.Memos) == 0 {
-		return "unknown (no memos found)", nil
+	if result.User.Username == "" {
+		return "", fmt.Errorf("current user response has no username")
 	}
-
-	// Creator format is "users/username"
-	creator := listResp.Memos[0].Creator
-	if len(creator) > 6 && creator[:6] == "users/" {
-		return creator[6:], nil
-	}
-	return creator, nil
+	return result.User.Username, nil
 }

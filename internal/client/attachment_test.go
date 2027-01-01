@@ -2,7 +2,7 @@ package client
 
 import (
 	"context"
-	"io"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,14 +20,16 @@ func setupMockAttachments(handler http.HandlerFunc) (*httptest.Server, *httpclie
 
 func TestAttachmentClient_Upload_Success(t *testing.T) {
 	srv, c := setupMockAttachments(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/attachments" && r.Method == "POST" {
-			// Verify it's multipart
-			contentType := r.Header.Get("Content-Type")
-			if contentType == "" || !contains(contentType, "multipart/form-data") {
-				t.Errorf("expected multipart/form-data, got %q", contentType)
+		if r.URL.Path == "/api/attachments" && r.Method == "POST" {
+			var body struct {
+				Filename string `json:"filename"`
+				Content  []byte `json:"content"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Filename != "test.txt" || string(body.Content) != "hello world" || r.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("unexpected upload: %+v (%v)", body, err)
 			}
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"name":"attachments/123","filename":"test.txt","size":11,"type":"text/plain"}`))
+			w.Write([]byte(`{"name":"attachments/123","filename":"test.txt","size":"11","type":"text/plain"}`))
 			return
 		}
 		w.WriteHeader(404)
@@ -51,9 +53,9 @@ func TestAttachmentClient_Upload_Success(t *testing.T) {
 
 func TestAttachmentClient_List_Success(t *testing.T) {
 	srv, c := setupMockAttachments(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/attachments" && r.Method == "GET" {
+		if r.URL.Path == "/api/attachments" && r.Method == "GET" {
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`[{"name":"attachments/1","filename":"a.txt","size":100},{"name":"attachments/2","filename":"b.png","size":200}]`))
+			w.Write([]byte(`{"attachments":[{"name":"attachments/1","filename":"a.txt","size":"100"},{"name":"attachments/2","filename":"b.png","size":200}],"nextPageToken":"next"}`))
 			return
 		}
 		w.WriteHeader(404)
@@ -61,38 +63,42 @@ func TestAttachmentClient_List_Success(t *testing.T) {
 	defer srv.Close()
 
 	ac := &AttachmentClient{C: c}
-	atts, err := ac.List(context.Background(), 0)
+	atts, next, err := ac.List(context.Background(), 0, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(atts) != 2 {
+	if len(atts) != 2 || next != "next" || atts[0].Size.String() != "100" {
 		t.Errorf("expected 2 attachments, got %d", len(atts))
 	}
 }
 
 func TestAttachmentClient_List_WithPageSize(t *testing.T) {
-	var receivedURL string
+	var size, token string
 	srv, c := setupMockAttachments(func(w http.ResponseWriter, r *http.Request) {
-		receivedURL = r.URL.String()
+		size, token = r.URL.Query().Get("pageSize"), r.URL.Query().Get("pageToken")
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`[]`))
+		w.Write([]byte(`{"attachments":[]}`))
 	})
 	defer srv.Close()
 
 	ac := &AttachmentClient{C: c}
-	_, err := ac.List(context.Background(), 10)
+	_, _, err := ac.List(context.Background(), 10, "next")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !contains(receivedURL, "pageSize=10") {
-		t.Errorf("URL should contain pageSize=10, got: %s", receivedURL)
+	if size != "10" || token != "next" {
+		t.Errorf("pageSize=%s, pageToken=%s", size, token)
 	}
 }
 
 func TestAttachmentClient_Get_Success(t *testing.T) {
 	fileContent := []byte("attachment content")
 	srv, c := setupMockAttachments(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/attachments/123" && r.Method == "GET" {
+		if r.URL.Path == "/api/attachments/123" && r.Method == "GET" {
+			w.Write([]byte(`{"name":"attachments/123","filename":"test #1.txt","size":"18"}`))
+			return
+		}
+		if r.URL.EscapedPath() == "/file/attachments/123/test%20%231.txt" && r.Method == "GET" {
 			w.Write(fileContent)
 			return
 		}
@@ -117,7 +123,7 @@ func TestAttachmentClient_Get_Success(t *testing.T) {
 
 func TestAttachmentClient_Delete_Success(t *testing.T) {
 	srv, c := setupMockAttachments(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/attachments/123" && r.Method == "DELETE" {
+		if r.URL.Path == "/api/attachments/123" && r.Method == "DELETE" {
 			w.WriteHeader(200)
 			return
 		}
@@ -134,7 +140,7 @@ func TestAttachmentClient_Delete_Success(t *testing.T) {
 
 func TestAttachmentClient_Delete_WithPrefix(t *testing.T) {
 	srv, c := setupMockAttachments(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/attachments/456" && r.Method == "DELETE" {
+		if r.URL.Path == "/api/attachments/456" && r.Method == "DELETE" {
 			w.WriteHeader(200)
 			return
 		}
@@ -147,16 +153,4 @@ func TestAttachmentClient_Delete_WithPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-}
-
-
-
-// Helper to read response body for testing
-func readBody(t *testing.T, r *http.Request) []byte {
-	t.Helper()
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		t.Fatalf("failed to read body: %v", err)
-	}
-	return body
 }

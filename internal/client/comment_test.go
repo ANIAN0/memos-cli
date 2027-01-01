@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,9 +18,9 @@ func setupMockComments(handler http.HandlerFunc) (*httptest.Server, *httpclient.
 
 func TestCommentClient_List_Success(t *testing.T) {
 	srv, c := setupMockComments(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/memos/123/comments" && r.Method == "GET" {
+		if r.URL.Path == "/api/memos" && r.Method == "GET" && r.URL.Query().Get("filter") == `parent == "memos/123"` {
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"comments":[{"name":"memos/123/comments/1","content":"great!"},{"name":"memos/123/comments/2","content":"thanks"}]}`))
+			w.Write([]byte(`{"memos":[{"name":"memos/1","content":"great!"},{"name":"memos/2","content":"thanks"}]}`))
 			return
 		}
 		w.WriteHeader(404)
@@ -27,7 +28,7 @@ func TestCommentClient_List_Success(t *testing.T) {
 	defer srv.Close()
 
 	cc := &CommentClient{C: c}
-	comments, err := cc.List(context.Background(), "123")
+	comments, _, err := cc.List(context.Background(), "123", 0, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -41,9 +42,9 @@ func TestCommentClient_List_Success(t *testing.T) {
 
 func TestCommentClient_List_WithPrefix(t *testing.T) {
 	srv, c := setupMockComments(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/memos/456/comments" && r.Method == "GET" {
+		if r.URL.Path == "/api/memos" && r.Method == "GET" && r.URL.Query().Get("filter") == `parent == "memos/456"` {
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"comments":[]}`))
+			w.Write([]byte(`{"memos":[]}`))
 			return
 		}
 		w.WriteHeader(404)
@@ -51,7 +52,7 @@ func TestCommentClient_List_WithPrefix(t *testing.T) {
 	defer srv.Close()
 
 	cc := &CommentClient{C: c}
-	comments, err := cc.List(context.Background(), "memos/456")
+	comments, _, err := cc.List(context.Background(), "memos/456", 0, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -67,7 +68,7 @@ func TestCommentClient_List_404(t *testing.T) {
 	defer srv.Close()
 
 	cc := &CommentClient{C: c}
-	_, err := cc.List(context.Background(), "nonexistent")
+	_, _, err := cc.List(context.Background(), "nonexistent", 0, "")
 	if err == nil {
 		t.Error("expected error on 404")
 	}
@@ -75,9 +76,13 @@ func TestCommentClient_List_404(t *testing.T) {
 
 func TestCommentClient_Create_Success(t *testing.T) {
 	srv, c := setupMockComments(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/memos/123/comments" && r.Method == "POST" {
+		if r.URL.Path == "/api/memos" && r.Method == "POST" {
+			var request memoWrite
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Parent != "memos/123" || request.Visibility != "PRIVATE" || request.Content != "nice work!" {
+				t.Errorf("unexpected comment: %+v (%v)", request, err)
+			}
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"name":"memos/123/comments/3","content":"nice work!"}`))
+			w.Write([]byte(`{"name":"memos/3","parent":"memos/123","content":"nice work!"}`))
 			return
 		}
 		w.WriteHeader(404)
@@ -89,24 +94,14 @@ func TestCommentClient_Create_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if comment.Content != "nice work!" {
+	if comment.Parent != "memos/123" || comment.Content != "nice work!" {
 		t.Errorf("comment.Content = %q, want %q", comment.Content, "nice work!")
 	}
 }
 
-func TestCommentClient_Create_EmptyContent(t *testing.T) {
-	srv, c := setupMockComments(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-		w.Write([]byte(`{}`))
-	})
-	defer srv.Close()
-
-	cc := &CommentClient{C: c}
-	comment, err := cc.Create(context.Background(), "123", "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if comment == nil {
-		t.Error("expected non-nil comment")
+func TestCommentClient_Create_EmptyParent(t *testing.T) {
+	cc := CommentClient{}
+	if _, err := cc.Create(context.Background(), "", "test"); err == nil {
+		t.Error("an empty parent must not create a top-level memo")
 	}
 }

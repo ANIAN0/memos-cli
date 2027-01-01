@@ -1,207 +1,208 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/ANIAN0/memos-cli/pkg/httpclient"
 )
 
-// Memo represents a Memos memo.
+const memosPath = "/api/memos"
+
 type Memo struct {
-	Name       string   `json:"name"`       // "memos/123"
-	UID        string   `json:"uid"`
-	Content    string   `json:"content"`
-	Visibility string   `json:"visibility"` // PRIVATE / PROTECTED / PUBLIC
-	Pinned     bool     `json:"pinned"`
-	Tags       []string `json:"tags"`
-	Resources  []any    `json:"resources"`
-	Creator    string   `json:"creator"`
-	CreateTime string   `json:"createTime"`
-	UpdateTime string   `json:"updateTime"`
+	Name        string       `json:"name"`
+	UID         string       `json:"uid"`
+	Parent      string       `json:"parent,omitempty"`
+	Content     string       `json:"content"`
+	Visibility  string       `json:"visibility"`
+	Pinned      bool         `json:"pinned"`
+	Tags        []string     `json:"tags"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+	Creator     string       `json:"creator"`
+	CreateTime  string       `json:"createTime"`
+	UpdateTime  string       `json:"updateTime"`
 }
 
-// MemoClient handles memo operations.
 type MemoClient struct {
 	C *httpclient.Client
 }
 
-// createMemoRequest is the request body for creating/updating a memo.
-type createMemoRequest struct {
-	Content    string   `json:"content"`
-	Visibility string   `json:"visibility,omitempty"`
-	Tags       []string `json:"tags,omitempty"`
+type memoWrite struct {
+	Content    string `json:"content,omitempty"`
+	Visibility string `json:"visibility,omitempty"`
+	Parent     string `json:"parent,omitempty"`
 }
 
-// normalizeID converts "123" to "memos/123" if needed.
-func normalizeID(id string) string {
-	if strings.HasPrefix(id, "memos/") {
-		return id
+// Accept a bare ID or resource name, never an extra path or query.
+func resourceID(collection, name string) (string, error) {
+	id := strings.TrimPrefix(name, collection+"/")
+	if id == "" || id == "." || id == ".." || url.PathEscape(id) != id || strings.ContainsAny(id, "/\\?#") {
+		return "", fmt.Errorf("invalid %s ID", collection)
 	}
-	return "memos/" + id
+	return id, nil
 }
 
-// Create creates a new memo.
+// Tags are derived from Markdown. They cannot be written via updateMask.
+func withTags(content string, tags []string) (string, error) {
+	if len(tags) == 0 {
+		return content, nil
+	}
+	if content == "" {
+		return "", fmt.Errorf("--tags requires --content because tags are part of the memo text")
+	}
+	labels := make([]string, 0, len(tags))
+	for _, raw := range tags {
+		tag := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+		if tag == "" || strings.ContainsAny(tag, " \t\r\n#") {
+			return "", fmt.Errorf("invalid tag %q", raw)
+		}
+		labels = append(labels, "#"+tag)
+	}
+	return content + "\n\n" + strings.Join(labels, " "), nil
+}
+
 func (m *MemoClient) Create(ctx context.Context, content, visibility string, tags []string) (*Memo, error) {
-	body, err := json.Marshal(createMemoRequest{
-		Content:    content,
-		Visibility: visibility,
-		Tags:       tags,
-	})
+	text, err := withTags(content, tags)
 	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
+		return nil, err
 	}
-
-	resp, err := m.C.Post(ctx, "/api/v1/memos", "application/json", strings.NewReader(string(body)))
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("create failed: HTTP %d", resp.StatusCode)
-	}
-
-	var memo Memo
-	if err := json.NewDecoder(resp.Body).Decode(&memo); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &memo, nil
+	return m.create(ctx, memoWrite{Content: text, Visibility: visibility})
 }
 
-// Get retrieves a memo by ID.
+func (m *MemoClient) create(ctx context.Context, input memoWrite) (*Memo, error) {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	return readMemo(m.C.Post(ctx, memosPath, "application/json", bytes.NewReader(body)))
+}
+
 func (m *MemoClient) Get(ctx context.Context, id string) (*Memo, error) {
-	resp, err := m.C.Get(ctx, "/api/v1/"+normalizeID(id))
+	uid, err := resourceID("memos", id)
 	if err != nil {
-		return nil, fmt.Errorf("get request: %w", err)
+		return nil, err
+	}
+	return readMemo(m.C.Get(ctx, memosPath+"/"+uid))
+}
+
+func readMemo(resp *http.Response, err error) (*Memo, error) {
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("get failed: HTTP %d", resp.StatusCode)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("memo request failed: HTTP %d", resp.StatusCode)
 	}
-
 	var memo Memo
 	if err := json.NewDecoder(resp.Body).Decode(&memo); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
+		return nil, fmt.Errorf("decode memo: %w", err)
 	}
+	if !strings.HasPrefix(memo.Name, "memos/") || memo.Name == "memos/" {
+		return nil, fmt.Errorf("memo response has no resource name")
+	}
+	memo.UID = strings.TrimPrefix(memo.Name, "memos/")
 	return &memo, nil
 }
 
-// List returns a list of memos.
-func (m *MemoClient) List(ctx context.Context, pageSize int, pageToken, filter, sort string) ([]Memo, error) {
+func pageParams(size int, token string) url.Values {
 	params := url.Values{}
-	if pageSize > 0 {
-		params.Set("pageSize", fmt.Sprintf("%d", pageSize))
+	if size > 0 {
+		params.Set("pageSize", strconv.Itoa(size))
 	}
-	if pageToken != "" {
-		params.Set("pageToken", pageToken)
+	if token != "" {
+		params.Set("pageToken", token)
 	}
-	if filter != "" {
-		params.Set("filter", filter)
-	}
-	if sort != "" {
-		params.Set("sort", sort)
-	}
-
-	u := "/api/v1/memos"
-	if len(params) > 0 {
-		u += "?" + params.Encode()
-	}
-
-	resp, err := m.C.Get(ctx, u)
-	if err != nil {
-		return nil, fmt.Errorf("list request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("list failed: HTTP %d", resp.StatusCode)
-	}
-
-	var listResp struct {
-		Memos []Memo `json:"memos"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return listResp.Memos, nil
+	return params
 }
 
-// Update updates a memo.
-func (m *MemoClient) Update(ctx context.Context, id, content, visibility string, tags []string) (*Memo, error) {
-	body, err := json.Marshal(createMemoRequest{
-		Content:    content,
-		Visibility: visibility,
-		Tags:       tags,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
+// List keeps comments out of ordinary memo searches.
+func (m *MemoClient) List(ctx context.Context, pageSize int, pageToken, filter, sort string) ([]Memo, string, error) {
+	where := "parent == null"
+	if filter != "" {
+		where += " && (" + filter + ")"
 	}
+	return m.list(ctx, pageSize, pageToken, where, sort)
+}
 
-	u := "/api/v1/" + normalizeID(id)
-	mask := []string{}
-	if content != "" {
+func (m *MemoClient) list(ctx context.Context, pageSize int, pageToken, filter, sort string) ([]Memo, string, error) {
+	params := pageParams(pageSize, pageToken)
+	params.Set("filter", filter)
+	if sort != "" {
+		params.Set("orderBy", sort)
+	}
+	resp, err := m.C.Get(ctx, memosPath+"?"+params.Encode())
+	if err != nil {
+		return nil, "", fmt.Errorf("list memos: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("list memos failed: HTTP %d", resp.StatusCode)
+	}
+	var page struct {
+		Memos []Memo `json:"memos"`
+		Next  string `json:"nextPageToken"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return nil, "", fmt.Errorf("decode memos: %w", err)
+	}
+	for i := range page.Memos {
+		page.Memos[i].UID = strings.TrimPrefix(page.Memos[i].Name, "memos/")
+	}
+	return page.Memos, page.Next, nil
+}
+
+func (m *MemoClient) Update(ctx context.Context, id, content, visibility string, tags []string) (*Memo, error) {
+	uid, err := resourceID("memos", id)
+	if err != nil {
+		return nil, err
+	}
+	text, err := withTags(content, tags)
+	if err != nil {
+		return nil, err
+	}
+	var mask []string
+	if text != "" {
 		mask = append(mask, "content")
 	}
 	if visibility != "" {
 		mask = append(mask, "visibility")
 	}
-	if len(tags) > 0 {
-		mask = append(mask, "tags")
+	if len(mask) == 0 {
+		return nil, fmt.Errorf("memo update requires --content or --visibility")
 	}
-	if len(mask) > 0 {
-		u += "?updateMask=" + strings.Join(mask, ",")
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "PATCH", m.C.BaseURL+u, strings.NewReader(string(body)))
+	body, err := json.Marshal(memoWrite{Content: text, Visibility: visibility})
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := m.C.Do(ctx, req)
-	if err != nil {
-		return nil, fmt.Errorf("update request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("update failed: HTTP %d", resp.StatusCode)
-	}
-
-	var memo Memo
-	if err := json.NewDecoder(resp.Body).Decode(&memo); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &memo, nil
+	path := memosPath + "/" + uid + "?updateMask=" + strings.Join(mask, ",")
+	return readMemo(m.C.Patch(ctx, path, "application/json", bytes.NewReader(body)))
 }
 
-// Delete deletes a memo by ID.
 func (m *MemoClient) Delete(ctx context.Context, id string) error {
-	req, err := http.NewRequestWithContext(ctx, "DELETE", m.C.BaseURL+"/api/v1/"+normalizeID(id), nil)
+	uid, err := resourceID("memos", id)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return err
 	}
+	return deleted(m.C.Delete(ctx, memosPath+"/"+uid))
+}
 
-	resp, err := m.C.Do(ctx, req)
+func deleted(resp *http.Response, err error) error {
 	if err != nil {
-		return fmt.Errorf("delete request: %w", err)
+		return err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("delete failed: HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
 
-// Search searches for memos containing the query.
-func (m *MemoClient) Search(ctx context.Context, query string, pageSize int) ([]Memo, error) {
-	filter := fmt.Sprintf(`content.contains("%s")`, query)
-	return m.List(ctx, pageSize, "", filter, "")
+func (m *MemoClient) Search(ctx context.Context, query string, pageSize int, pageToken string) ([]Memo, string, error) {
+	return m.List(ctx, pageSize, pageToken, fmt.Sprintf("content.contains(%q)", query), "")
 }

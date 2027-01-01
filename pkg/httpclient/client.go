@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -71,7 +72,7 @@ func WithAuthHeader(h string) Option {
 // New creates a new Client with the given base URL and options.
 func New(baseURL string, opts ...Option) *Client {
 	c := &Client{
-		BaseURL: baseURL,
+		BaseURL: strings.TrimRight(baseURL, "/"),
 		HTTP: &http.Client{
 			Timeout: DefaultRequestTimeout,
 			Transport: &http.Transport{
@@ -80,8 +81,8 @@ func New(baseURL string, opts ...Option) *Client {
 					KeepAlive: 30 * time.Second,
 				}).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
-				ResponseHeaderTimeout:  30 * time.Second,
-				DisableKeepAlives:      true,
+				ResponseHeaderTimeout: 30 * time.Second,
+				DisableKeepAlives:     true,
 				MaxIdleConns:          100,
 				IdleConnTimeout:       90 * time.Second,
 			},
@@ -95,7 +96,7 @@ func New(baseURL string, opts ...Option) *Client {
 	return c
 }
 
-// Do executes an HTTP request with retries on 5xx and network errors.
+// Do retries read requests on 5xx and network errors.
 func (c *Client) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
 	// Set auth header if token is provided
 	if c.Token != "" {
@@ -103,7 +104,12 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*http.Response, err
 	}
 
 	var lastErr error
-	for attempt := 0; attempt <= c.MaxRetries; attempt++ {
+	// A failed response may follow a committed write, especially a memo or comment creation.
+	retries := c.MaxRetries
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		retries = 0
+	}
+	for attempt := 0; attempt <= retries; attempt++ {
 		// Add backoff delay for retries
 		if attempt > 0 {
 			backoff := time.Duration(1<<uint(attempt)) * time.Second
@@ -120,7 +126,7 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*http.Response, err
 		resp, err := c.HTTP.Do(req.WithContext(ctx))
 		if err != nil {
 			lastErr = err
-			if isNetworkError(err) && attempt < c.MaxRetries {
+			if isNetworkError(err) && attempt < retries {
 				if c.Verbose {
 					fmt.Fprintf(os.Stderr, "Network error (attempt %d/%d): %v\n", attempt+1, c.MaxRetries, err)
 				}

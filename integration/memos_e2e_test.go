@@ -31,7 +31,7 @@ func newClient(t *testing.T, url, token string) *httpclient.Client {
 	t.Helper()
 	return httpclient.New(url,
 		httpclient.WithTimeout(60*time.Second),
-		httpclient.WithToken(token),
+		httpclient.WithToken("Bearer "+strings.TrimPrefix(token, "Bearer ")),
 		httpclient.WithAuthHeader("Authorization"),
 		httpclient.WithVerbose(true),
 	)
@@ -72,13 +72,13 @@ func TestE2E_MemoCreateListSearchUpdateDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get failed: %v", err)
 	}
-	if got.Content != content {
-		t.Errorf("get content = %q, want %q", got.Content, content)
+	if got.Content != content+"\n\n#integration #test" {
+		t.Errorf("get content = %q, want %q", got.Content, content+"\n\n#integration #test")
 	}
 	t.Logf("get memo: content matches")
 
 	// List memos
-	list, err := mc.List(ctx, 100, "", "", "")
+	list, _, err := mc.List(ctx, 100, "", "", "")
 	if err != nil {
 		t.Fatalf("list failed: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestE2E_MemoCreateListSearchUpdateDelete(t *testing.T) {
 
 	// Search via content.contains
 	searchFilter := fmt.Sprintf(`content.contains("%s")`, unique)
-	searchList, err := mc.List(ctx, 100, "", searchFilter, "")
+	searchList, _, err := mc.List(ctx, 100, "", searchFilter, "")
 	if err != nil {
 		t.Fatalf("search failed: %v", err)
 	}
@@ -155,13 +155,13 @@ func TestE2E_CommentCreateList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create comment failed: %v", err)
 	}
-	if comment.Name == "" {
-		t.Fatal("create comment returned empty name")
+	if comment.Name == "" || comment.Parent != memo.Name {
+		t.Fatal("create comment missing name or parent")
 	}
 	t.Logf("created comment: %s", comment.Name)
 
 	// List comments
-	comments, err := cc.List(ctx, memo.Name)
+	comments, _, err := cc.List(ctx, memo.Name, 100, "")
 	if err != nil {
 		t.Fatalf("list comments failed: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestE2E_AttachmentUploadGet(t *testing.T) {
 	})
 
 	// List attachments
-	atts, err := ac.List(ctx, 100)
+	atts, _, err := ac.List(ctx, 100, "")
 	if err != nil {
 		t.Fatalf("list attachments failed: %v", err)
 	}
