@@ -24,10 +24,19 @@ func (c *CommentClient) List(ctx context.Context, memoID string, pageSize int, p
 }
 
 func (c *CommentClient) Create(ctx context.Context, memoID, content string) (*Comment, error) {
+	return c.CreateWithVisibility(ctx, memoID, content, "PRIVATE")
+}
+
+func (c *CommentClient) CreateWithVisibility(ctx context.Context, memoID, content, visibility string) (*Comment, error) {
+	switch visibility {
+	case "PRIVATE", "PROTECTED", "PUBLIC":
+	default:
+		return nil, fmt.Errorf("invalid comment visibility: expected PRIVATE, PROTECTED or PUBLIC")
+	}
 	uid, err := resourceID("memos", memoID)
 	if err != nil {
 		return nil, err
 	}
 	memos := MemoClient{C: c.C}
-	return memos.create(ctx, memoWrite{Parent: "memos/" + uid, Content: content, Visibility: "PRIVATE"})
+	return memos.create(ctx, memoWrite{Parent: "memos/" + uid, Content: content, Visibility: visibility})
 }

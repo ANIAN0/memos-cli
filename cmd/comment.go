@@ -62,7 +62,7 @@ var commentCreateCmd = &cobra.Command{
 		)
 
 		cc := &client.CommentClient{C: c}
-		comment, err := cc.Create(cmd.Context(), memoID, commentContent)
+		comment, err := cc.CreateWithVisibility(cmd.Context(), memoID, commentContent, commentVisibility)
 		if err != nil {
 			return err
 		}
@@ -77,15 +77,17 @@ var commentCreateCmd = &cobra.Command{
 }
 
 var (
-	commentContent   string
-	commentPageSize  int
-	commentPageToken string
+	commentContent    string
+	commentVisibility string
+	commentPageSize   int
+	commentPageToken  string
 )
 
 func init() {
 	commentListCmd.Flags().IntVar(&commentPageSize, "page-size", 0, "page size")
 	commentListCmd.Flags().StringVar(&commentPageToken, "page-token", "", "page token")
 	commentCreateCmd.Flags().StringVar(&commentContent, "content", "", "comment content (required)")
+	commentCreateCmd.Flags().StringVar(&commentVisibility, "visibility", "PRIVATE", "visibility: PRIVATE, PROTECTED, PUBLIC")
 	_ = commentCreateCmd.MarkFlagRequired("content")
 
 	commentCmd.AddCommand(commentListCmd)

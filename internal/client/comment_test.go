@@ -99,6 +99,23 @@ func TestCommentClient_Create_Success(t *testing.T) {
 	}
 }
 
+func TestCommentClient_Create_Protected(t *testing.T) {
+	srv, c := setupMockComments(func(w http.ResponseWriter, r *http.Request) {
+		var request memoWrite
+		if r.Method != "POST" || r.URL.Path != "/api/memos" || json.NewDecoder(r.Body).Decode(&request) != nil ||
+			request.Parent != "memos/123" || request.Visibility != "PROTECTED" || request.Content != "answer" {
+			t.Errorf("unexpected comment: %+v", request)
+		}
+		json.NewEncoder(w).Encode(Memo{Name: "memos/456", Parent: request.Parent, Visibility: request.Visibility})
+	})
+	defer srv.Close()
+	cc := CommentClient{C: c}
+	comment, err := cc.CreateWithVisibility(context.Background(), "memos/123", "answer", "PROTECTED")
+	if err != nil || comment.Visibility != "PROTECTED" {
+		t.Fatalf("expected a protected comment, got %+v, %v", comment, err)
+	}
+}
+
 func TestCommentClient_Create_EmptyParent(t *testing.T) {
 	cc := CommentClient{}
 	if _, err := cc.Create(context.Background(), "", "test"); err == nil {

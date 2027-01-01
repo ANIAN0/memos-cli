@@ -128,7 +128,7 @@ export MEMOS_TOKEN="your-token"
 - `whoami` 通过 `GET /api/auth/me` 获取当前账号，JSON 输出包含 `username`。
 - `memo list` 和 `memo search` 默认只查顶层记录。按标签筛选可用 `--filter '"work" in tags'`，按更新时间排序可用 `--sort "update_time desc"`。
 - 标签由服务端从正文解析。`--tags work,reading` 会在所给正文末尾加入 `#work #reading`。更新时须同时传入完整的 `--content`，单独传入标签会被拒绝。
-- `comment create <memo-id> --content "回答"` 创建私密记录，并通过 `parent` 指向原记录。`comment list <memo-id>` 只返回直接评论。
+- `comment create <memo-id> --content "回答"` 默认创建私密评论，使用 `--visibility PROTECTED` 可让本站登录用户查看。`--visibility` 支持 `PRIVATE`、`PROTECTED`、`PUBLIC`，独立于原记录设置。`comment list <memo-id>` 只返回直接评论。
 - 记录、搜索、评论和附件列表均支持 `--page-size` 和 `--page-token`。使用 `--json` 时保留 `count` 和 `items`，有下一页时额外返回 `nextPageToken`。下一次请求沿用原筛选和排序条件。
 - 附件上传使用 JSON 内联内容，下载通过文件路由读取。省略 `--output` 时按原文件名保存，已有同名文件则拒绝覆盖。外部链接附件请从原地址下载。
 - 写请求失败时不会自动重发。结果不确定时，请先查询原记录。
